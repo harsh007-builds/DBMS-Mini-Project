@@ -1,0 +1,296 @@
+import javax.swing.*;
+        import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+        import java.sql.*;
+        import java.util.Vector;
+
+public class DBMS_GUI_Final extends JFrame {
+    private Connection conn;
+    private JComboBox<String> tableSelector;
+    private JPanel inputPanel;
+    private JTable dataTable;
+    private DefaultTableModel tableModel;
+    private JButton addBtn, updateBtn, deleteBtn, viewBtn, findBtn;
+    private JTextField[] fields;
+    private String[] columnNames;
+    private String primaryKey;
+    private boolean primaryKeyIsNumber;
+
+    public DBMS_GUI_Final(Connection connection) {
+        this.conn = connection;
+        setTitle("DBMS CRUD Application (JDBC + Swing)");
+        setSize(1050, 600);
+        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        setLocationRelativeTo(null);
+        setLayout(new BorderLayout(10, 10));
+
+        // Top panel
+        JPanel topPanel = new JPanel();
+        topPanel.add(new JLabel("Select Table:"));
+        tableSelector = new JComboBox<>(new String[]{
+                "Customer", "Admin", "Supplier", "Product", "Order", "Inventory_log"
+        });
+        JButton loadBtn = new JButton("Load Table");
+        topPanel.add(tableSelector);
+        topPanel.add(loadBtn);
+        add(topPanel, BorderLayout.NORTH);
+
+        // Input Panel
+        inputPanel = new JPanel(new GridLayout(0, 2, 10, 10));
+        inputPanel.setBorder(BorderFactory.createTitledBorder("Table Fields"));
+        add(new JScrollPane(inputPanel), BorderLayout.WEST);
+
+        // Center Table
+        tableModel = new DefaultTableModel();
+        dataTable = new JTable(tableModel);
+        add(new JScrollPane(dataTable), BorderLayout.CENTER);
+
+        // Bottom Buttons
+        JPanel bottomPanel = new JPanel();
+        addBtn = new JButton("Add");
+        updateBtn = new JButton("Update");
+        deleteBtn = new JButton("Delete");
+        viewBtn = new JButton("View All");
+        findBtn = new JButton("Find by ID"); // NEW button
+        bottomPanel.add(addBtn);
+        bottomPanel.add(updateBtn);
+        bottomPanel.add(deleteBtn);
+        bottomPanel.add(viewBtn);
+        bottomPanel.add(findBtn);
+        add(bottomPanel, BorderLayout.SOUTH);
+
+        // Event listeners
+        loadBtn.addActionListener(e -> loadTableStructure());
+        viewBtn.addActionListener(e -> viewRecords());
+        addBtn.addActionListener(e -> insertRecord());
+        deleteBtn.addActionListener(e -> deleteRecord());
+        updateBtn.addActionListener(e -> updateRecord());
+        findBtn.addActionListener(e -> findById());
+
+        setVisible(true);
+    }
+
+    private void loadTableStructure() {
+        inputPanel.removeAll();
+        inputPanel.revalidate();
+        inputPanel.repaint();
+
+        String table = (String) tableSelector.getSelectedItem();
+
+        try (Statement stmt = conn.createStatement()) {
+            ResultSet rs = stmt.executeQuery("DESCRIBE `" + table + "`");
+            Vector<String> columns = new Vector<>();
+            primaryKey = null;
+
+            while (rs.next()) {
+                String field = rs.getString("Field"); // exact DB column name
+                columns.add(field);
+                if ("PRI".equalsIgnoreCase(rs.getString("Key"))) { // case-insensitive
+                    primaryKey = field;
+                    primaryKeyIsNumber = rs.getString("Type").toLowerCase().startsWith("int");
+                }
+            }
+
+            columnNames = columns.toArray(new String[0]);
+            fields = new JTextField[columnNames.length];
+
+            for (int i = 0; i < columnNames.length; i++) {
+                JLabel lbl = new JLabel(columnNames[i]);
+                fields[i] = new JTextField();
+                inputPanel.add(lbl);
+                inputPanel.add(fields[i]);
+
+                if (columnNames[i].equals(primaryKey)) {
+                    fields[i].setEnabled(false);
+                    fields[i].setText(primaryKeyIsNumber ? "AUTO_INCREMENT" : "PRIMARY KEY");
+                }
+            }
+
+            inputPanel.revalidate();
+            inputPanel.repaint();
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Error loading table: " + e.getMessage());
+        }
+    }
+
+    private void viewRecords() {
+        String table = (String) tableSelector.getSelectedItem();
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT * FROM `" + table + "`")) {
+            displayResultSet(rs);
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Error viewing data: " + e.getMessage());
+        }
+    }
+
+    private void findById() {
+        String table = (String) tableSelector.getSelectedItem();
+
+        if (primaryKey == null) {
+            JOptionPane.showMessageDialog(this, "Primary key not found for this table!");
+            return;
+        }
+
+        String idValue = JOptionPane.showInputDialog(this, "Enter " + primaryKey + " to search:");
+        if (idValue == null || idValue.isEmpty()) return;
+
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM `" + table + "` WHERE " + primaryKey + "=?")) {
+            if (primaryKeyIsNumber) ps.setInt(1, Integer.parseInt(idValue));
+            else ps.setString(1, idValue);
+
+            ResultSet rs = ps.executeQuery();
+
+            if (!rs.isBeforeFirst()) {
+                JOptionPane.showMessageDialog(this, "⚠️ No record found!");
+            } else {
+                displayResultSet(rs);
+            }
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Find Error: " + e.getMessage());
+        }
+    }
+
+    private void insertRecord() {
+        String table = (String) tableSelector.getSelectedItem();
+
+        try {
+            StringBuilder sql = new StringBuilder("INSERT INTO `" + table + "` (");
+            StringBuilder placeholders = new StringBuilder("VALUES (");
+
+            boolean first = true;
+            for (int i = 0; i < columnNames.length; i++) {
+                if (columnNames[i].equals(primaryKey)) continue; // skip PK
+                if (!first) {
+                    sql.append(", ");
+                    placeholders.append(", ");
+                }
+                sql.append(columnNames[i]);
+                placeholders.append("?");
+                first = false;
+            }
+            sql.append(") ").append(placeholders).append(")");
+
+            PreparedStatement ps = conn.prepareStatement(sql.toString());
+            int paramIndex = 1;
+            for (int i = 0; i < columnNames.length; i++) {
+                if (columnNames[i].equals(primaryKey)) continue;
+                ps.setString(paramIndex++, fields[i].getText().trim());
+            }
+
+            ps.executeUpdate();
+            JOptionPane.showMessageDialog(this, "✅ Record added successfully!");
+            clearFields();
+            viewRecords();
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Insert Error: " + e.getMessage());
+        }
+    }
+
+    private void deleteRecord() {
+        String table = (String) tableSelector.getSelectedItem();
+
+        try {
+            String idValue = JOptionPane.showInputDialog(this, "Enter " + primaryKey + " to delete:");
+            if (idValue == null || idValue.isEmpty()) return;
+
+            PreparedStatement ps = conn.prepareStatement("DELETE FROM `" + table + "` WHERE " + primaryKey + "=?");
+            if (primaryKeyIsNumber) ps.setInt(1, Integer.parseInt(idValue));
+            else ps.setString(1, idValue);
+
+            int rows = ps.executeUpdate();
+            if (rows > 0)
+                JOptionPane.showMessageDialog(this, "✅ Record deleted!");
+            else
+                JOptionPane.showMessageDialog(this, "⚠️ No record found!");
+
+            viewRecords();
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Delete Error: " + e.getMessage());
+        }
+    }
+
+    private void updateRecord() {
+        String table = (String) tableSelector.getSelectedItem();
+
+        try {
+            String idValue = JOptionPane.showInputDialog(this, "Enter " + primaryKey + " to update:");
+            if (idValue == null || idValue.isEmpty()) return;
+
+            StringBuilder sql = new StringBuilder("UPDATE `" + table + "` SET ");
+            boolean first = true;
+            for (int i = 0; i < columnNames.length; i++) {
+                if (columnNames[i].equals(primaryKey)) continue;
+                if (!first) sql.append(", ");
+                sql.append(columnNames[i]).append("=?");
+                first = false;
+            }
+            sql.append(" WHERE ").append(primaryKey).append("=?");
+
+            PreparedStatement ps = conn.prepareStatement(sql.toString());
+            int paramIndex = 1;
+            for (int i = 0; i < columnNames.length; i++) {
+                if (columnNames[i].equals(primaryKey)) continue;
+                ps.setString(paramIndex++, fields[i].getText().trim());
+            }
+
+            if (primaryKeyIsNumber) ps.setInt(paramIndex, Integer.parseInt(idValue));
+            else ps.setString(paramIndex, idValue);
+
+            int rows = ps.executeUpdate();
+            if (rows > 0)
+                JOptionPane.showMessageDialog(this, "✅ Record updated successfully!");
+            else
+                JOptionPane.showMessageDialog(this, "⚠️ No record found!");
+
+            clearFields();
+            viewRecords();
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this, "Update Error: " + e.getMessage());
+        }
+    }
+
+    private void displayResultSet(ResultSet rs) throws SQLException {
+        ResultSetMetaData meta = rs.getMetaData();
+        int colCount = meta.getColumnCount();
+        Vector<String> cols = new Vector<>();
+        for (int i = 1; i <= colCount; i++) cols.add(meta.getColumnName(i));
+
+        Vector<Vector<Object>> data = new Vector<>();
+        while (rs.next()) {
+            Vector<Object> row = new Vector<>();
+            for (int i = 1; i <= colCount; i++) {
+                row.add(rs.getObject(i));
+            }
+            data.add(row);
+        }
+
+        tableModel.setDataVector(data, cols);
+    }
+
+    private void clearFields() {
+        for (JTextField f : fields) {
+            if (f.isEnabled()) f.setText("");
+        }
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                String username = "root";
+                String password = "CrazyBro@022";
+                Connection conn = DriverManager.getConnection(
+                        "jdbc:mysql://localhost:3306/shopdb", username, password);
+                JOptionPane.showMessageDialog(null, "✅ Connected Successfully!");
+                new DBMS_GUI_Final(conn);
+            } catch (SQLException e) {
+                JOptionPane.showMessageDialog(null, "❌ Connection failed: " + e.getMessage());
+            }
+        });
+    }
+}
+
